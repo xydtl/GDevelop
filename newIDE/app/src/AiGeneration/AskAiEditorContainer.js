@@ -16,8 +16,11 @@ import {
   addMessageToAiRequest,
   createAiRequest,
   sendAiRequestFeedback,
+  forkAiRequest,
   type AiRequest,
+  type AiRequestMessage,
 } from '../Utils/GDevelopServices/Generation';
+import { type ExpandedCloudProjectVersion } from '../Utils/GDevelopServices/Project';
 import { delay } from '../Utils/Delay';
 import AuthenticatedUserContext from '../Profile/AuthenticatedUserContext';
 import { Toolbar } from './Toolbar';
@@ -39,7 +42,11 @@ import {
   type NewProjectSetup,
   type ExampleProjectSetup,
 } from '../ProjectCreation/NewProjectSetupDialog';
-import { type FileMetadata, type StorageProvider } from '../ProjectsStorage';
+import {
+  type FileMetadata,
+  type StorageProvider,
+  type SaveAsLocation,
+} from '../ProjectsStorage';
 import { type ResourceManagementProps } from '../ResourcesList/ResourceSource';
 import {
   sendAiRequestMessageSent,
@@ -64,6 +71,9 @@ import {
   AI_CHAT_TOOLS_VERSION,
 } from './Utils';
 import PreferencesContext from '../MainFrame/Preferences/PreferencesContext';
+import UnsavedChangesContext from '../MainFrame/UnsavedChangesContext';
+import useAlertDialog from '../UI/Alert/useAlertDialog';
+import { t } from '@lingui/macro';
 
 const gd: libGDevelop = global.gd;
 
@@ -137,6 +147,22 @@ type Props = {|
   gameEditorMode: 'embedded-game' | 'instances-editor',
   continueProcessingFunctionCallsOnMount?: boolean,
   onOpenAskAi: (?OpenAskAiOptions) => void,
+  projectVersions: ?(ExpandedCloudProjectVersion[]),
+  projectVersionsFetchingError: ?React.Node,
+  onCheckoutVersion: (
+    version: ExpandedCloudProjectVersion,
+    options?: {| dontSaveCheckedOutVersionStatus?: boolean |}
+  ) => Promise<boolean>,
+  onSave: (options?: {|
+    skipNewVersionWarning: boolean,
+  |}) => Promise<?FileMetadata>,
+  onSaveProjectAsWithStorageProvider: (
+    options: ?{|
+      requestedStorageProvider?: StorageProvider,
+      forcedSavedAsLocation?: SaveAsLocation,
+      createdProject?: gdProject,
+    |}
+  ) => Promise<?FileMetadata>,
 |};
 
 export type AskAiEditorInterface = {|
@@ -195,6 +221,11 @@ export const AskAiEditor = React.memo<Props>(
         onOpenAskAi,
         gameEditorMode,
         continueProcessingFunctionCallsOnMount,
+        projectVersions,
+        projectVersionsFetchingError,
+        onCheckoutVersion,
+        onSave,
+        onSaveProjectAsWithStorageProvider,
       }: Props,
       ref
     ) => {
@@ -247,14 +278,31 @@ export const AskAiEditor = React.memo<Props>(
         [onOpenLayout, onCreateProject]
       );
 
+      const { triggerUnsavedChanges } = React.useContext(UnsavedChangesContext);
+      const storageProviderName = storageProvider
+        ? storageProvider.internalName
+        : null;
       const {
-        aiRequestStorage: { fetchAiRequests, aiRequests },
+        aiRequestStorage: {
+          fetchAiRequests,
+          aiRequests,
+          forkingState,
+          setForkingState,
+        },
       } = React.useContext(AiRequestContext);
       const {
         selectedAiRequest,
         selectedAiRequestId,
         setAiState,
-      } = useAiRequestState({ project });
+        isFetchingSuggestions,
+        savingProjectForMessageId,
+      } = useAiRequestState({
+        project,
+        fileMetadata,
+        storageProviderName,
+        onSave,
+        onSaveProjectAsWithStorageProvider,
+      });
       const upToDateSelectedAiRequestId = useStableUpToDateRef(
         selectedAiRequestId
       );
@@ -265,6 +313,23 @@ export const AskAiEditor = React.memo<Props>(
       ] = React.useState<NewAiRequestOptions | null>(null);
 
       const [isHistoryOpen, setIsHistoryOpen] = React.useState<boolean>(false);
+
+      // Clear forking state when viewing a different request
+      React.useEffect(
+        () => {
+          if (
+            forkingState &&
+            selectedAiRequest &&
+            forkingState.aiRequestId !== selectedAiRequest.id
+          ) {
+            setForkingState(null);
+          }
+        },
+        [forkingState, selectedAiRequest, setForkingState]
+      );
+
+      const { showAlert, showConfirmation } = useAlertDialog();
+
       const [
         isReadyToProcessFunctionCalls,
         setIsReadyToProcessFunctionCalls,
@@ -405,9 +470,6 @@ export const AskAiEditor = React.memo<Props>(
                     )
                   )
                 : null;
-              const storageProviderName = storageProvider
-                ? storageProvider.internalName
-                : null;
 
               setSendingAiRequest(null, true);
 
@@ -445,7 +507,7 @@ export const AskAiEditor = React.memo<Props>(
 
               console.info('Successfully created a new AI request:', aiRequest);
               setSendingAiRequest(null, false);
-              updateAiRequest(aiRequest.id, aiRequest);
+              updateAiRequest(aiRequest.id, () => aiRequest);
 
               // Select the new AI request just created - unless the user switched to another one
               // in the meantime.
@@ -507,6 +569,7 @@ export const AskAiEditor = React.memo<Props>(
           updateAiRequest,
           newAiRequestOptions,
           automaticallyUseCreditsForAiRequests,
+          storageProviderName,
         ]
       );
 
@@ -608,11 +671,17 @@ export const AskAiEditor = React.memo<Props>(
 
             // If we're updating the request, following a function call to initialize the project,
             // pause the request, so that suggestions can be given by the agent.
-            const paused =
+            const hasJustInitializedProject =
               functionCallOutputs.length > 0 &&
               functionCallOutputs.some(
                 output => output.call_id.indexOf('initialize_project') !== -1
               );
+            if (functionCallOutputs.length > 0) {
+              // Assume changes have happened, trigger unsaved changes.
+              triggerUnsavedChanges();
+            }
+
+            const modeForThisMessage = mode || selectedAiRequest.mode || 'chat';
 
             const aiRequest: AiRequest = await retryIfFailed({ times: 2 }, () =>
               addMessageToAiRequest(getAuthorizationHeader, {
@@ -631,7 +700,7 @@ export const AskAiEditor = React.memo<Props>(
                   : undefined,
                 payWithCredits,
                 userMessage,
-                paused,
+                paused: hasJustInitializedProject,
                 mode,
                 toolsVersion:
                   mode === 'agent'
@@ -641,7 +710,7 @@ export const AskAiEditor = React.memo<Props>(
                     : undefined,
               })
             );
-            updateAiRequest(aiRequest.id, aiRequest);
+            updateAiRequest(aiRequest.id, () => aiRequest);
             setSendingAiRequest(aiRequest.id, false);
             clearEditorFunctionCallResults(aiRequest.id);
 
@@ -654,7 +723,7 @@ export const AskAiEditor = React.memo<Props>(
                   ? projectSpecificExtensionsSummaryJson.length
                   : 0,
                 payWithCredits,
-                mode: aiRequest.mode || 'chat',
+                mode: modeForThisMessage,
                 aiRequestId: aiRequest.id,
                 outputLength: aiRequest.output.length,
               });
@@ -712,6 +781,7 @@ export const AskAiEditor = React.memo<Props>(
           onOpenLayout,
           selectedAiRequest,
           automaticallyUseCreditsForAiRequests,
+          triggerUnsavedChanges,
         ]
       );
       const onSendEditorFunctionCallResults = React.useCallback(
@@ -867,6 +937,191 @@ export const AskAiEditor = React.memo<Props>(
         [getAuthorizationHeader, profile]
       );
 
+      const onRestore = React.useCallback(
+        async ({
+          message,
+          aiRequest,
+        }: {|
+          message: AiRequestMessage,
+          aiRequest: AiRequest,
+        |}) => {
+          if (!project) {
+            await showAlert({
+              title: t`Cannot restore project`,
+              message: t`Open the project associated with this AI request to restore to this state.`,
+            });
+            return;
+          }
+          if (project.getProjectUuid() !== aiRequest.gameId) {
+            await showAlert({
+              title: t`Project mismatch`,
+              message: t`The project associated with this AI request does not match the current project. Open the correct project to restore to this state.`,
+            });
+            return;
+          }
+
+          let projectVersionId: ?string;
+          let forkToMessageId: ?string;
+          if (message.type === 'message' && message.role === 'user') {
+            projectVersionId = message.projectVersionIdBeforeMessage;
+            // For user messages, we fork up to the previous message.
+            const messages = aiRequest.output;
+            const messageIndex = messages.findIndex(
+              msg => msg.messageId === message.messageId
+            );
+            if (messageIndex > 0) {
+              const previousMessage = messages[messageIndex - 1];
+              forkToMessageId = previousMessage.messageId;
+            }
+          }
+          if (
+            message.type === 'function_call_output' ||
+            message.role === 'assistant'
+          ) {
+            projectVersionId = message.projectVersionIdAfterMessage;
+            forkToMessageId = message.messageId;
+          }
+
+          if (!projectVersionId) {
+            await showAlert({
+              title: t`No project save available`,
+              message: t`No project save is available for this request message.`,
+            });
+            return;
+          }
+
+          if (!projectVersions) {
+            await showAlert({
+              title: t`No version history available`,
+              message: t`No version history is available for this project.`,
+            });
+            return;
+          }
+          if (projectVersionsFetchingError) {
+            await showAlert({
+              title: t`Cannot load version history`,
+              message: projectVersionsFetchingError,
+            });
+            return;
+          }
+
+          const projectSave = projectVersions.find(
+            version => version.id === projectVersionId
+          );
+          if (!projectSave) {
+            await showAlert({
+              title: t`No project save available`,
+              message: t`No project save is available for this request message.`,
+            });
+            return;
+          }
+
+          const result = await showConfirmation({
+            title: t`Restore project to this state?`,
+            message: t`Are you sure you want to restore the project to the state saved at this point in the AI conversation? This will overwrite the current project state.`,
+            confirmButtonLabel: t`Restore`,
+            dismissButtonLabel: t`Cancel`,
+            level: 'warning',
+          });
+          if (!result) return;
+
+          // Check if this is the last message with a save in the conversation
+          // Find the last message that has a projectVersionIdAfterMessage
+          let lastMessageWithSave = null;
+          for (let i = aiRequest.output.length - 1; i >= 0; i--) {
+            const msg = aiRequest.output[i];
+            if (
+              (msg.type === 'function_call_output' ||
+                (msg.type === 'message' && msg.role === 'assistant')) &&
+              msg.projectVersionIdAfterMessage
+            ) {
+              lastMessageWithSave = msg;
+              break;
+            }
+          }
+
+          const isLastMessage =
+            lastMessageWithSave &&
+            lastMessageWithSave.messageId === forkToMessageId;
+
+          if (forkToMessageId) {
+            setForkingState({
+              aiRequestId: aiRequest.id,
+              messageId: forkToMessageId,
+            });
+          }
+
+          try {
+            const hasLoadSucceeded = await onCheckoutVersion(projectSave, {
+              dontSaveCheckedOutVersionStatus: true,
+            });
+
+            if (hasLoadSucceeded && profile) {
+              if (isLastMessage) {
+                // This is the last message, no need to fork, just stay on the current request.
+                setForkingState(null);
+              } else if (!forkToMessageId) {
+                // No message to fork to, we probably restored at the beginning of the conversation,
+                // so let's just open a new chat.
+                setForkingState(null);
+                onStartOrOpenChat({ aiRequestId: null });
+              } else {
+                // Fork the AI request to create a new conversation
+                try {
+                  const forkedAiRequest = await forkAiRequest(
+                    getAuthorizationHeader,
+                    {
+                      userId: profile.id,
+                      aiRequestId: aiRequest.id,
+                      upToMessageId: forkToMessageId,
+                    }
+                  );
+                  updateAiRequest(forkedAiRequest.id, () => forkedAiRequest);
+
+                  // Open the new forked AI request
+                  onStartOrOpenChat({ aiRequestId: forkedAiRequest.id });
+                } catch (forkError) {
+                  console.error(
+                    'An error occurred while forking AI request:',
+                    forkError
+                  );
+                  setForkingState(null);
+                  // Don't show an error to the user since the restore succeeded
+                  // The fork is a nice-to-have feature
+                }
+              }
+            } else {
+              setForkingState(null);
+            }
+          } catch (error) {
+            console.error(
+              'An error occurred while restoring project version:',
+              error
+            );
+            setForkingState(null);
+            await showAlert({
+              title: t`Error`,
+              message: t`An error occurred while restoring the project version: ${
+                error.message
+              }`,
+            });
+          }
+        },
+        [
+          project,
+          showAlert,
+          showConfirmation,
+          projectVersions,
+          projectVersionsFetchingError,
+          onCheckoutVersion,
+          profile,
+          getAuthorizationHeader,
+          updateAiRequest,
+          onStartOrOpenChat,
+          setForkingState,
+        ]
+      );
+
       return (
         <>
           <Paper square background="dark" style={styles.paper}>
@@ -876,6 +1131,7 @@ export const AskAiEditor = React.memo<Props>(
                   { limits, getAiSettings }
                 )}
                 project={project}
+                fileMetadata={fileMetadata}
                 ref={aiRequestChatRef}
                 aiRequest={selectedAiRequest}
                 onStartNewAiRequest={startNewAiRequest}
@@ -929,6 +1185,13 @@ export const AskAiEditor = React.memo<Props>(
                 i18n={i18n}
                 editorCallbacks={editorCallbacks}
                 onStartOrOpenChat={onStartOrOpenChat}
+                projectVersions={projectVersions}
+                projectVersionsFetchingError={projectVersionsFetchingError}
+                onCheckoutVersion={onCheckoutVersion}
+                isFetchingSuggestions={isFetchingSuggestions}
+                savingProjectForMessageId={savingProjectForMessageId}
+                forkingState={forkingState}
+                onRestore={onRestore}
               />
             </div>
           </Paper>
@@ -940,7 +1203,7 @@ export const AskAiEditor = React.memo<Props>(
               // otherwise it will automatically resume processing.
               setAutoProcessFunctionCalls(aiRequest.id, false);
               // Immediately switch the UI and refresh in the background.
-              updateAiRequest(aiRequest.id, aiRequest);
+              updateAiRequest(aiRequest.id, () => aiRequest);
               setAiState({
                 aiRequestId: aiRequest.id,
               });
@@ -993,6 +1256,13 @@ export const renderAskAiEditorContainer = (
           props.extraEditorProps
             ? props.extraEditorProps.continueProcessingFunctionCallsOnMount
             : false
+        }
+        projectVersions={props.projectVersions}
+        projectVersionsFetchingError={props.projectVersionsFetchingError}
+        onCheckoutVersion={props.onCheckoutVersion}
+        onSave={props.onSave}
+        onSaveProjectAsWithStorageProvider={
+          props.onSaveProjectAsWithStorageProvider
         }
       />
     )}

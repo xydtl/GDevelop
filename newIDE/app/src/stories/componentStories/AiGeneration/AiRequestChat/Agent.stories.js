@@ -113,6 +113,10 @@ const commonProps = {
   isAutoProcessingFunctionCalls: false,
   onStartOrOpenChat: () => {},
   aiRequestMode: 'agent',
+  projectVersions: [],
+  projectVersionsFetchingError: null,
+  saveProject: async () => {},
+  onCheckoutVersion: async () => {},
 };
 
 const WrappedChatComponent = (allProps: any) => {

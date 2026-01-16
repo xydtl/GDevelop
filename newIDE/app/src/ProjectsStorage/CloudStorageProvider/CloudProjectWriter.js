@@ -180,7 +180,12 @@ export const generateOnSaveProject = (
   const [canBeSafelySaved, { presignedUrl, zippedProject }] = await Promise.all(
     [
       // Check (with a network call) if the project can be safely saved (not modified by someone else).
-      canFileMetadataBeSafelySaved(authenticatedUser, fileMetadata, actions),
+      canFileMetadataBeSafelySaved(
+        authenticatedUser,
+        fileMetadata,
+        options,
+        actions
+      ),
       // At the same time, serialize & zip the project and also get (with a network call) a presigned url to upload the project version.
       zipAndPrepareProjectVersionForCommit({
         authenticatedUser,
@@ -474,6 +479,7 @@ export const generateOnAutoSaveProject = (
 const canFileMetadataBeSafelySaved = async (
   authenticatedUser: AuthenticatedUser,
   fileMetadata: FileMetadata,
+  options: ?SaveProjectOptions,
   actions: {|
     showAlert: ShowAlertFunction,
     showConfirmation: ShowConfirmFunction,
@@ -496,12 +502,15 @@ const canFileMetadataBeSafelySaved = async (
     });
     return false;
   }
+
+  const shouldSkipNewVersionWarning = options && options.skipNewVersionWarning;
   const { currentVersion, committedAt } = cloudProject;
   if (
     openedProjectVersion &&
     currentVersion && // should always be defined.
     committedAt && // should always be defined.
-    currentVersion !== openedProjectVersion
+    currentVersion !== openedProjectVersion &&
+    !shouldSkipNewVersionWarning
   ) {
     let lastUsernameWhoModifiedProject = null;
     const committedAtDate = new Date(committedAt);
