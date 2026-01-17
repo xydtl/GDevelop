@@ -97,7 +97,18 @@ const useVersionHistory = ({
   isSavingProject,
   getStorageProvider,
   onOpenCloudProjectOnSpecificVersion,
-}: Props) => {
+}: Props): {|
+  checkedOutVersionStatus: ?OpenedVersionStatus,
+  openVersionHistoryPanel: () => void,
+  renderVersionHistoryPanel: () => React.Node,
+  onQuitVersionHistory: () => Promise<void>,
+  projectVersions: ?(ExpandedCloudProjectVersion[]),
+  projectVersionsFetchingError: ?React.Node,
+  onCheckoutVersion: (
+    version: ExpandedCloudProjectVersion,
+    options?: {| dontSaveCheckedOutVersionStatus?: boolean |}
+  ) => Promise<boolean>,
+|} => {
   const { hasUnsavedChanges } = React.useContext(UnsavedChangesContext);
   const { showAlert } = useAlertDialog();
   const [
@@ -363,19 +374,28 @@ const useVersionHistory = ({
   );
 
   const onCheckoutVersion = React.useCallback(
-    async (version: ExpandedCloudProjectVersion) => {
-      if (!fileMetadata) return;
-      if (!checkedOutVersionStatus && hasUnsavedChanges) {
+    async (
+      version: ExpandedCloudProjectVersion,
+      options?: {| dontSaveCheckedOutVersionStatus?: boolean |}
+    ): Promise<boolean> => {
+      const shouldSaveCheckedOutVersionStatus =
+        !options || !options.dontSaveCheckedOutVersionStatus;
+      if (!fileMetadata) return false;
+      if (
+        !checkedOutVersionStatus &&
+        shouldSaveCheckedOutVersionStatus &&
+        hasUnsavedChanges
+      ) {
         await showAlert({
           title: t`There are unsaved changes`,
           message: t`Save your project before using the version history.`,
         });
-        return;
+        return false;
       }
       if (checkedOutVersionStatus && version.id === latestVersionId) {
         await onQuitVersionHistory();
         setVersionHistoryPanelOpen(false);
-        return;
+        return true;
       }
       freezeWhileLoadingSpecificVersionRef.current = true;
       ignoreFileMetadataChangesRef.current = true;
@@ -386,7 +406,13 @@ const useVersionHistory = ({
           ignoreUnsavedChanges: true,
           openingMessage: t`Opening older version...`,
         });
-        setCheckedOutVersionStatus({ version, status: 'opened' });
+        if (shouldSaveCheckedOutVersionStatus) {
+          setCheckedOutVersionStatus({ version, status: 'opened' });
+        }
+        return true;
+      } catch (error) {
+        console.error('Error checking out version:', error);
+        return false;
       } finally {
         freezeWhileLoadingSpecificVersionRef.current = false;
         ignoreFileMetadataChangesRef.current = false;
@@ -543,6 +569,9 @@ const useVersionHistory = ({
     openVersionHistoryPanel,
     renderVersionHistoryPanel,
     onQuitVersionHistory,
+    projectVersions: state.versions,
+    projectVersionsFetchingError: versionsFetchingError,
+    onCheckoutVersion,
   };
 };
 

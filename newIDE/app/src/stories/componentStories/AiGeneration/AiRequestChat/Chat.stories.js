@@ -109,6 +109,10 @@ const commonProps = {
   isAutoProcessingFunctionCalls: false,
   onStartOrOpenChat: () => {},
   aiRequestMode: 'chat',
+  projectVersions: [],
+  projectVersionsFetchingError: null,
+  saveProject: async () => {},
+  onCheckoutVersion: async () => {},
 };
 
 const fakeOutputWithUserRequestOnly = [
