@@ -84,11 +84,42 @@ export default class ResourcesEditor extends React.Component<Props, State> {
       this.onResourceExternallyChanged.bind(this)
     );
   }
+
   componentWillUnmount() {
     unregisterOnResourceExternallyChangedCallback(
       this.resourceExternallyChangedCallbackId
     );
   }
+
+  _onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      this._moveSelection(event.key === 'ArrowDown' ? 1 : -1);
+      event.preventDefault();
+    }
+  };
+
+  _moveSelection = (delta: number) => {
+    const { project } = this.props;
+    const { selectedResource } = this.state;
+    const resourcesManager = project.getResourcesManager();
+    const allNames = resourcesManager.getAllResourceNames().toJSArray();
+
+    if (allNames.length === 0) return;
+
+    let nextIndex = 0;
+    if (selectedResource) {
+      const currentIndex = allNames.indexOf(selectedResource.getName());
+      nextIndex = Math.max(
+        0,
+        Math.min(allNames.length - 1, currentIndex + delta)
+      );
+    }
+
+    const nextResource = resourcesManager.getResource(allNames[nextIndex]);
+    if (nextResource !== selectedResource) {
+      this._onResourceSelected(nextResource);
+    }
+  };
 
   refreshResourcesList() {
     if (this._resourcesList) this._resourcesList.forceUpdateList();
@@ -126,18 +157,38 @@ export default class ResourcesEditor extends React.Component<Props, State> {
     );
     if (!answer) return;
 
+    const resourcesManager = project.getResourcesManager();
+    const allNames = resourcesManager.getAllResourceNames().toJSArray();
+    const currentIndex = allNames.indexOf(resource.getName());
+
+    let nextResourceName = null;
+    if (allNames.length > 1) {
+      const nextIndex =
+        currentIndex < allNames.length - 1
+          ? currentIndex + 1
+          : currentIndex - 1;
+      nextResourceName = allNames[nextIndex];
+    }
+
     onDeleteResource(resource, doRemove => {
       if (!doRemove || !resource) return;
 
-      project.getResourcesManager().removeResource(resource.getName());
+      resourcesManager.removeResource(resource.getName());
+
+      const nextResourceToSelect = nextResourceName
+        ? resourcesManager.getResource(nextResourceName)
+        : null;
+
       this.setState(
         {
-          selectedResource: null,
+          selectedResource: nextResourceToSelect,
         },
         () => {
-          // Force update of the resources list as otherwise it could render
-          // resource that was just deleted.
-          if (this._resourcesList) this._resourcesList.forceUpdateList();
+          if (this._resourcesList) {
+            this._resourcesList.forceUpdateList();
+            if (this._resourcesList.focus) this._resourcesList.focus();
+          }
+          if (this._propertiesEditor) this._propertiesEditor.forceUpdate();
           this.updateToolbar();
         }
       );
@@ -273,22 +324,32 @@ export default class ResourcesEditor extends React.Component<Props, State> {
         type: 'primary',
         noTitleBar: true,
         renderEditor: () => (
-          <ResourcesList
-            project={project}
-            fileMetadata={fileMetadata}
-            onDeleteResource={this.deleteResource}
-            onRenameResource={onRenameResource}
-            onSelectResource={this._onResourceSelected}
-            selectedResource={selectedResource}
-            ref={resourcesList => (this._resourcesList = resourcesList)}
-            onRemoveUnusedResources={this._removeUnusedResources}
-            onRemoveAllResourcesWithInvalidPath={
-              this._removeAllResourcesWithInvalidPath
-            }
-            getResourceActionsSpecificToStorageProvider={
-              resourcesActionsMenuBuilder
-            }
-          />
+          <div
+            style={styles.container}
+            onKeyDown={this._onKeyDown}
+          >
+            <ResourcesList
+              project={project}
+              fileMetadata={fileMetadata}
+              onDeleteResource={this.deleteResource}
+              onRenameResource={onRenameResource}
+              onSelectResource={this._onResourceSelected}
+              selectedResource={selectedResource}
+              ref={resourcesList => (this._resourcesList = resourcesList)}
+              onRemoveUnusedResources={this._removeUnusedResources}
+              onRemoveAllResourcesWithInvalidPath={
+                this._removeAllResourcesWithInvalidPath
+              }
+              getResourceActionsSpecificToStorageProvider={
+                resourcesActionsMenuBuilder
+              }
+              onResourceRenamed={() => {
+                if (this._propertiesEditor) {
+                  this._propertiesEditor.forceUpdate();
+                }
+              }}
+            />
+          </div>
         ),
       },
     };
